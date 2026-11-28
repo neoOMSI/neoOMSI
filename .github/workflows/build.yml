@@ -12,14 +12,16 @@ on:
           - stable
           - rc
           - nightly
+          - Installer
         default: nightly
       rc_id:
         description: "RC ID (only for rc, e.g. 1 -> VERSION-rc.1)"
         type: string
         required: false
       source_repo:
-        description: "GitLab project path (group/project)"
-        default: "neoOMSI/game"
+        description: "GitLab project path (blank uses neoOMSI/game or neoOMSI/installer)"
+        type: string
+        required: false
       source_ref:
         description: "Reference of source (branch, tag, commit)"
         default: "main"
@@ -29,7 +31,7 @@ on:
         default: true
 
 concurrency:
-  group: release-${{ github.ref }}
+  group: ${{ inputs.release_type == 'Installer' && 'installer' || 'release' }}-${{ github.ref }}
   cancel-in-progress: ${{ github.ref_type != 'tag' }}
 
 env:
@@ -42,6 +44,7 @@ env:
 
 jobs:
   version:
+    if: inputs.release_type != 'Installer'
     runs-on: ubuntu-slim
     outputs:
       version: ${{ steps.v.outputs.version }}
@@ -49,6 +52,9 @@ jobs:
       tag: ${{ steps.v.outputs.tag }}
       source_sha: ${{ steps.v.outputs.source_sha }}
       source_repo: ${{ steps.v.outputs.source_repo }}
+      source_branch: ${{ steps.v.outputs.source_branch }}
+      source_ref: ${{ steps.v.outputs.source_ref }}
+      build_id: ${{ steps.v.outputs.build_id }}
     steps:
       - name: Checkout source (GitLab)
         shell: bash
@@ -101,14 +107,22 @@ jobs:
                 ;;
             esac
           fi
+          # A re-run can reuse successful matrix jobs, so keep the ID per run.
+          build_id="${v%%[-+]*}+gh.${GITHUB_RUN_ID}"
+          echo "build_id=$build_id" >> "$GITHUB_OUTPUT"
           echo "version=$v" >> "$GITHUB_OUTPUT"
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
           echo "channel=$channel" >> "$GITHUB_OUTPUT"
           echo "source_sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
           echo "source_repo=$SOURCE_REPO" >> "$GITHUB_OUTPUT"
+          echo "source_branch=$(git branch --show-current)" >> "$GITHUB_OUTPUT"
+          echo "source_ref=$SOURCE_REF" >> "$GITHUB_OUTPUT"
       - shell: bash
+        env:
+          BUILD_ID: ${{ steps.v.outputs.build_id }}
+          VERSION: ${{ steps.v.outputs.version }}
         run: |
-          echo "### neoOMSI ${{ steps.v.outputs.version }}" >> "$GITHUB_STEP_SUMMARY"
+          echo "### neoOMSI $BUILD_ID ($VERSION)" >> "$GITHUB_STEP_SUMMARY"
           echo "Source ${SOURCE_REPO}@\`$(git rev-parse --short=8 HEAD)\` · Actions run #${GITHUB_RUN_NUMBER}" >> "$GITHUB_STEP_SUMMARY"
 
   windows:
@@ -134,6 +148,9 @@ jobs:
       channel: ${{ needs.version.outputs.channel }}
       source_repository: ${{ needs.version.outputs.source_repo }}
       source_ref: ${{ needs.version.outputs.source_sha }}
+      source_branch: ${{ needs.version.outputs.source_branch }}
+      source_display_ref: ${{ needs.version.outputs.source_ref }}
+      build_id: ${{ needs.version.outputs.build_id }}
       cache_write: ${{ github.ref == 'refs/heads/main' }}
       direct_artifact: false
       retention_days: 1
@@ -161,6 +178,9 @@ jobs:
       channel: ${{ needs.version.outputs.channel }}
       source_repository: ${{ needs.version.outputs.source_repo }}
       source_ref: ${{ needs.version.outputs.source_sha }}
+      source_branch: ${{ needs.version.outputs.source_branch }}
+      source_display_ref: ${{ needs.version.outputs.source_ref }}
+      build_id: ${{ needs.version.outputs.build_id }}
       cache_write: ${{ github.ref == 'refs/heads/main' }}
       direct_artifact: false
       retention_days: 1
@@ -187,11 +207,26 @@ jobs:
       channel: ${{ needs.version.outputs.channel }}
       source_repository: ${{ needs.version.outputs.source_repo }}
       source_ref: ${{ needs.version.outputs.source_sha }}
+      source_branch: ${{ needs.version.outputs.source_branch }}
+      source_display_ref: ${{ needs.version.outputs.source_ref }}
+      build_id: ${{ needs.version.outputs.build_id }}
       cache_write: ${{ github.ref == 'refs/heads/main' }}
       direct_artifact: false
       retention_days: 1
 
+  installer:
+    if: github.event_name == 'workflow_dispatch' && inputs.release_type == 'Installer'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/build-installer.yml
+    secrets:
+      SOURCE_TOKEN: ${{ secrets.SOURCE_TOKEN }}
+    with:
+      source_repository: ${{ inputs.source_repo || 'neoOMSI/installer' }}
+      source_ref: ${{ inputs.source_ref || 'main' }}
+
   release:
+    if: inputs.release_type != 'Installer'
     needs: [version, windows, macos, linux]
     runs-on: ubuntu-slim
     permissions:

@@ -40,6 +40,15 @@ on:
         description: Exact source commit SHA to build.
         required: true
         type: string
+      source_branch:
+        description: Branch of the checked-out GitLab source, when building a branch.
+        type: string
+      source_display_ref:
+        description: Original GitLab branch, tag or commit requested for the build.
+        type: string
+      build_id:
+        description: Update identity shared by all targets in the release build.
+        type: string
       cache_write:
         description: Whether this build may save Rust cache entries.
         required: false
@@ -85,6 +94,25 @@ jobs:
           git clone "https://${auth}${SOURCE_HOST}/${SOURCE_REPO}.git" .
           git remote set-url origin "https://${SOURCE_HOST}/${SOURCE_REPO}.git"
           git checkout "$SOURCE_REF"
+
+      - name: Set game build metadata
+        if: inputs.build_id != ''
+        shell: bash
+        env:
+          BUILD_ID: ${{ inputs.build_id }}
+          GITLAB_BRANCH: ${{ inputs.source_branch }}
+          GITLAB_REF: ${{ inputs.source_display_ref }}
+          CHECK_RUN_ID: ${{ job.check_run_id }}
+        run: |
+          # The game's build script reads these same metadata keys on GitLab.
+          {
+            printf 'NEOOMSI_BUILD_ID=%s\n' "$BUILD_ID"
+            printf 'CI_COMMIT_BRANCH=%s\n' "$GITLAB_BRANCH"
+            printf 'CI_COMMIT_REF_NAME=%s\n' "$GITLAB_REF"
+            printf 'CI_JOB_STARTED_AT=%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+            printf 'CI_JOB_ID=%s\n' "$CHECK_RUN_ID"
+            printf 'CI_PIPELINE_IID=%s\n' "$GITHUB_RUN_ID"
+          } >> "$GITHUB_ENV"
 
       - name: Rust toolchain
         if: inputs.target == ''

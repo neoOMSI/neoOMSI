@@ -1,0 +1,154 @@
+name: Build installer
+
+on:
+  workflow_call:
+    secrets:
+      SOURCE_TOKEN:
+        required: true
+    inputs:
+      source_repository:
+        required: true
+        type: string
+      source_ref:
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  INSTALLER_REPO: ${{ inputs.source_repository }}
+
+jobs:
+  source:
+    runs-on: ubuntu-slim
+    outputs:
+      commit: ${{ steps.resolve.outputs.commit }}
+    steps:
+      - name: Resolve installer commit (GitLab)
+        id: resolve
+        shell: bash
+        env:
+          SOURCE_TOKEN: ${{ secrets.SOURCE_TOKEN }}
+          INSTALLER_REF: ${{ inputs.source_ref }}
+        run: |
+          if [[ ! "$INSTALLER_REPO" =~ ^([A-Za-z0-9_-][A-Za-z0-9_.-]*/)+[A-Za-z0-9_-][A-Za-z0-9_.-]*$ ]]; then
+            echo "::error::Expected a GitLab project path such as neoOMSI/installer."
+            exit 1
+          fi
+          auth="$(printf 'oauth2:%s' "$SOURCE_TOKEN" | base64 | tr -d '\r\n')"
+          echo "::add-mask::$auth"
+          git init -q
+          GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.https://gitlab.com/.extraheader \
+            GIT_CONFIG_VALUE_0="Authorization: Basic $auth" \
+            git fetch --depth=1 --no-tags -- "https://gitlab.com/$INSTALLER_REPO.git" "$INSTALLER_REF"
+          commit="$(git rev-parse 'FETCH_HEAD^{commit}')"
+          echo "commit=$commit" >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: source
+    name: Installer (${{ matrix.platform }}, ${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: windows
+            arch: x64
+            runner: windows-latest
+            target: x86_64-pc-windows-msvc
+            artifact: neoOMSI-Installer-windows-x64.exe
+          - platform: windows
+            arch: arm64
+            runner: windows-latest
+            target: aarch64-pc-windows-msvc
+            artifact: neoOMSI-Installer-windows-arm64.exe
+          - platform: macos
+            arch: arm64
+            runner: macos-latest
+            target: aarch64-apple-darwin
+            artifact: neoOMSI-Installer-macos-arm64.zip
+          - platform: macos
+            arch: x64
+            runner: macos-latest
+            target: x86_64-apple-darwin
+            artifact: neoOMSI-Installer-macos-x64.zip
+          - platform: linux
+            arch: x64
+            runner: ubuntu-22.04
+            target: x86_64-unknown-linux-gnu
+            artifact: neoOMSI-Installer-linux-x64.tar.gz
+          - platform: linux
+            arch: arm64
+            runner: ubuntu-22.04-arm
+            target: aarch64-unknown-linux-gnu
+            artifact: neoOMSI-Installer-linux-arm64.tar.gz
+    env:
+      TARGET: ${{ matrix.target }}
+      ARCH: ${{ matrix.arch }}
+      ARTIFACT: ${{ matrix.artifact }}
+      MACOSX_DEPLOYMENT_TARGET: "11.0"
+    steps:
+      - name: Checkout installer commit (GitLab)
+        shell: bash
+        env:
+          SOURCE_TOKEN: ${{ secrets.SOURCE_TOKEN }}
+          INSTALLER_COMMIT: ${{ needs.source.outputs.commit }}
+        run: |
+          auth="$(printf 'oauth2:%s' "$SOURCE_TOKEN" | base64 | tr -d '\r\n')"
+          echo "::add-mask::$auth"
+          git init -q
+          GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.https://gitlab.com/.extraheader \
+            GIT_CONFIG_VALUE_0="Authorization: Basic $auth" \
+            git fetch --depth=1 --no-tags -- "https://gitlab.com/$INSTALLER_REPO.git" "$INSTALLER_COMMIT"
+          git checkout --detach FETCH_HEAD
+
+      - name: Linux system libraries
+        if: matrix.platform == 'linux'
+        shell: bash
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends pkg-config libfontconfig1-dev libxkbcommon-dev libwayland-dev libdbus-1-dev
+
+      - name: Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Test installer on native targets
+        if: matrix.platform == 'linux' || (matrix.platform == 'windows' && matrix.arch == 'x64') || (matrix.platform == 'macos' && matrix.arch == 'arm64')
+        shell: bash
+        run: cargo test --release --locked --target "$TARGET"
+
+      - name: Build installer
+        shell: bash
+        run: cargo build --release --locked --target "$TARGET"
+
+      - name: Package Windows executable
+        if: matrix.platform == 'windows'
+        shell: bash
+        run: |
+          mkdir -p dist
+          cp "target/$TARGET/release/neoomsi-installer.exe" "dist/$ARTIFACT"
+
+      - name: Package macOS application
+        if: matrix.platform == 'macos'
+        shell: bash
+        run: sh scripts/package-macos.sh "$ARCH" "target/$TARGET/release/neoomsi-installer"
+
+      - name: Package Linux executable
+        if: matrix.platform == 'linux'
+        shell: bash
+        run: |
+          mkdir -p dist
+          tar -czf "dist/$ARTIFACT" -C "target/$TARGET/release" neoomsi-installer
+
+      - name: Attach installer to this run
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ matrix.artifact }}
+          path: dist/${{ matrix.artifact }}
+          archive: false
+          if-no-files-found: error
+          overwrite: true
