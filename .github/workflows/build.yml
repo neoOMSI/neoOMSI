@@ -25,13 +25,17 @@ on:
       source_ref:
         description: "Reference of source (branch, tag, commit)"
         default: "main"
+      build_only:
+        description: "Build only (skip publishing and Discord)"
+        type: boolean
+        default: false
       notify_discord:
         description: "Send Discord notification after release"
         type: boolean
         default: true
 
 concurrency:
-  group: ${{ inputs.release_type == 'Installer' && 'installer' || 'release' }}-${{ github.ref }}
+  group: ${{ inputs.release_type == 'Installer' && 'installer' || inputs.build_only && 'build-only' || 'release' }}-${{ github.ref }}
   cancel-in-progress: ${{ github.ref_type != 'tag' }}
 
 env:
@@ -151,7 +155,7 @@ jobs:
       source_branch: ${{ needs.version.outputs.source_branch }}
       source_display_ref: ${{ needs.version.outputs.source_ref }}
       build_id: ${{ needs.version.outputs.build_id }}
-      cache_write: ${{ github.ref == 'refs/heads/main' }}
+      cache_write: ${{ github.ref == 'refs/heads/main' && !inputs.build_only }}
       direct_artifact: false
       retention_days: 1
 
@@ -181,7 +185,7 @@ jobs:
       source_branch: ${{ needs.version.outputs.source_branch }}
       source_display_ref: ${{ needs.version.outputs.source_ref }}
       build_id: ${{ needs.version.outputs.build_id }}
-      cache_write: ${{ github.ref == 'refs/heads/main' }}
+      cache_write: ${{ github.ref == 'refs/heads/main' && !inputs.build_only }}
       direct_artifact: false
       retention_days: 1
 
@@ -210,7 +214,7 @@ jobs:
       source_branch: ${{ needs.version.outputs.source_branch }}
       source_display_ref: ${{ needs.version.outputs.source_ref }}
       build_id: ${{ needs.version.outputs.build_id }}
-      cache_write: ${{ github.ref == 'refs/heads/main' }}
+      cache_write: ${{ github.ref == 'refs/heads/main' && !inputs.build_only }}
       direct_artifact: false
       retention_days: 1
 
@@ -226,7 +230,7 @@ jobs:
       source_ref: ${{ inputs.source_ref || 'main' }}
 
   release:
-    if: inputs.release_type != 'Installer'
+    if: inputs.release_type != 'Installer' && !inputs.build_only
     needs: [version, windows, macos, linux]
     runs-on: ubuntu-slim
     permissions:
