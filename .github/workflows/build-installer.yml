@@ -2,6 +2,10 @@ name: Build installer
 
 on:
   workflow_call:
+    outputs:
+      version:
+        description: Installer version from Cargo.toml, falls back to the short commit SHA.
+        value: ${{ jobs.source.outputs.version }}
     secrets:
       SOURCE_TOKEN:
         required: true
@@ -25,6 +29,7 @@ jobs:
     runs-on: ubuntu-slim
     outputs:
       commit: ${{ steps.resolve.outputs.commit }}
+      version: ${{ steps.resolve.outputs.version }}
     steps:
       - name: Resolve installer commit (GitLab)
         id: resolve
@@ -45,6 +50,9 @@ jobs:
             git fetch --depth=1 --no-tags -- "https://gitlab.com/$INSTALLER_REPO.git" "$INSTALLER_REF"
           commit="$(git rev-parse 'FETCH_HEAD^{commit}')"
           echo "commit=$commit" >> "$GITHUB_OUTPUT"
+          version="$(git show "$commit:Cargo.toml" 2>/dev/null | tr -d '\r' | sed -n 's/^version *= *"\(.*\)"/\1/p' | head -n 1)"
+          [ -n "$version" ] || version="${commit:0:8}"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
 
   build:
     needs: source

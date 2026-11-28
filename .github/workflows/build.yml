@@ -29,6 +29,10 @@ on:
         description: "Build only (skip publishing and Discord)"
         type: boolean
         default: false
+      github_release:
+        description: "Publish GitHub release and notify Discord"
+        type: boolean
+        default: false
       notify_discord:
         description: "Send Discord notification after release"
         type: boolean
@@ -229,8 +233,171 @@ jobs:
       source_repository: ${{ inputs.source_repo || 'neoOMSI/installer' }}
       source_ref: ${{ inputs.source_ref || 'main' }}
 
-  release:
+  atlas:
     if: inputs.release_type != 'Installer' && !inputs.build_only
+    needs: [version, windows, macos, linux]
+    runs-on: ubuntu-slim
+    permissions:
+      contents: read
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+      CHANNEL: ${{ needs.version.outputs.channel }}
+    steps:
+      - name: Checkout source (GitLab)
+        shell: bash
+        env:
+          SOURCE_TOKEN: ${{ secrets.SOURCE_TOKEN }}
+          SOURCE_REF: ${{ needs.version.outputs.source_sha }}
+        run: |
+          auth=""
+          if [ -n "$SOURCE_TOKEN" ]; then auth="oauth2:${SOURCE_TOKEN}@"; fi
+          git clone "https://${auth}${SOURCE_HOST}/${SOURCE_REPO}.git" .
+          git remote set-url origin "https://${SOURCE_HOST}/${SOURCE_REPO}.git"
+          git checkout "$SOURCE_REF"
+      - uses: actions/download-artifact@v8
+        with:
+          path: out
+          merge-multiple: true
+      - name: Publish to Atlas
+        shell: bash
+        env:
+          ATLAS_URL: https://neo-atlas.tavaria.dev
+          ATLAS_PUBLISH_TOKEN: ${{ secrets.ATLAS_PUBLISH_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [ -z "$ATLAS_PUBLISH_TOKEN" ]; then
+            echo "::error::ATLAS_PUBLISH_TOKEN not set"
+            exit 1
+          fi
+          branch="$CHANNEL"
+          [ "$branch" = "stable" ] && branch=release
+          branch="$(printf '%s' "$branch" | tr -c 'A-Za-z0-9._-' '_')"
+          command -v unzip >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq unzip; }
+
+          upload() {
+            local platform="$1" file="$2" path="$3" result
+            result="$(curl -sS -N -X POST \
+              -H "Authorization: Bearer $ATLAS_PUBLISH_TOKEN" \
+              -F "file=@$file" \
+              -F "path=$path" \
+              "$ATLAS_URL/$branch/$VERSION/$platform/upload" | tail -n 1)" || true
+            if [[ "$result" != *'"status":"done"'* ]]; then
+              echo "::error::Upload of $platform/$path failed: $result"
+              exit 1
+            fi
+          }
+
+          uploaded=0
+          for zip in out/neoOMSI-"$VERSION"-*.zip; do
+            [ -f "$zip" ] || continue
+            name="${zip##*/neoOMSI-"$VERSION"-}"
+            name="${name%.zip}"
+            case "$name" in
+              windows-x64) platform=win_x64 ;;
+              windows-arm64) platform=win_arm64 ;;
+              macos-x64) platform=mac_x64 ;;
+              macos-arm64) platform=mac_arm64 ;;
+              linux-x64) platform=linux_x64 ;;
+              linux-arm64) platform=linux_arm64 ;;
+              *)
+                echo "Skipping $zip"
+                continue
+                ;;
+            esac
+            dir="atlas/$platform"
+            mkdir -p "$dir"
+            unzip -q "$zip" -d "$dir"
+            while IFS= read -r -d '' file; do
+              path="${file#"$dir"/}"
+              echo "Uploading $branch/$VERSION/$platform/$path"
+              upload "$platform" "$file" "$path"
+            done < <(find "$dir" -type f -print0)
+            uploaded=$((uploaded + 1))
+          done
+          if [ "$uploaded" -eq 0 ]; then
+            echo "::error::No packages found in out/"
+            exit 1
+          fi
+
+          base="${VERSION%%-*}"
+          changelog=""
+          if [ -f CHANGELOG.md ]; then
+            changelog="$(tr -d '\r' < CHANGELOG.md | awk -v v="$base" '
+              /^## / { if (found) exit; if ($2 == v) { found = 1; next } }
+              found { print }
+            ' | sed -e '/./,$!d')"
+          fi
+          if [ -z "$changelog" ]; then
+            echo "::warning::No changelog section for $base found, skipping changelog"
+            exit 0
+          fi
+          jq -n --arg changelog "$changelog" '{changelog: $changelog}' \
+            | curl -fsS -X POST \
+                -H "Authorization: Bearer $ATLAS_PUBLISH_TOKEN" \
+                -H "Content-Type: application/json" \
+                -d @- "$ATLAS_URL/$branch/$VERSION/changelog" > /dev/null
+
+  atlas-installer:
+    if: github.event_name == 'workflow_dispatch' && inputs.release_type == 'Installer' && !inputs.build_only
+    needs: installer
+    runs-on: ubuntu-slim
+    permissions:
+      contents: read
+    env:
+      VERSION: ${{ needs.installer.outputs.version }}
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: out
+          merge-multiple: true
+      - name: Publish installer to Atlas
+        shell: bash
+        env:
+          ATLAS_URL: https://neo-atlas.tavaria.dev
+          ATLAS_PUBLISH_TOKEN: ${{ secrets.ATLAS_PUBLISH_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [ -z "$ATLAS_PUBLISH_TOKEN" ]; then
+            echo "::error::ATLAS_PUBLISH_TOKEN not set"
+            exit 1
+          fi
+          version="$(printf '%s' "$VERSION" | tr -c 'A-Za-z0-9._-' '_')"
+
+          uploaded=0
+          for file in out/neoOMSI-Installer-*; do
+            [ -f "$file" ] || continue
+            name="${file##*/}"
+            case "$name" in
+              *-windows-x64.*) platform=win_x64 ;;
+              *-windows-arm64.*) platform=win_arm64 ;;
+              *-macos-x64.*) platform=mac_x64 ;;
+              *-macos-arm64.*) platform=mac_arm64 ;;
+              *-linux-x64.*) platform=linux_x64 ;;
+              *-linux-arm64.*) platform=linux_arm64 ;;
+              *)
+                echo "Skipping $name"
+                continue
+                ;;
+            esac
+            echo "Uploading installer/$version/$platform/$name"
+            result="$(curl -sS -N -X POST \
+              -H "Authorization: Bearer $ATLAS_PUBLISH_TOKEN" \
+              -F "file=@$file" \
+              -F "path=$name" \
+              "$ATLAS_URL/installer/$version/$platform/upload" | tail -n 1)" || true
+            if [[ "$result" != *'"status":"done"'* ]]; then
+              echo "::error::Upload of $platform/$name failed: $result"
+              exit 1
+            fi
+            uploaded=$((uploaded + 1))
+          done
+          if [ "$uploaded" -eq 0 ]; then
+            echo "::error::No installer artifacts found in out/"
+            exit 1
+          fi
+
+  release:
+    if: inputs.release_type != 'Installer' && !inputs.build_only && inputs.github_release
     needs: [version, windows, macos, linux]
     runs-on: ubuntu-slim
     permissions:
