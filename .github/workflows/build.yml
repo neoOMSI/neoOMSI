@@ -275,14 +275,14 @@ jobs:
           command -v unzip >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq unzip; }
 
           upload() {
-            local platform="$1" file="$2" path="$3" result
+            local target="$1" platform="$2" file="$3" path="$4" result
             result="$(curl -sS -N -X POST \
               -H "Authorization: Bearer $ATLAS_PUBLISH_TOKEN" \
               -F "file=@$file" \
               -F "path=$path" \
-              "$ATLAS_URL/$branch/$VERSION/$platform/upload" | tail -n 1)" || true
+              "$ATLAS_URL/$target/$VERSION/$platform/upload" | tail -n 1)" || true
             if [[ "$result" != *'"status":"done"'* ]]; then
-              echo "::error::Upload of $platform/$path failed: $result"
+              echo "::error::Upload of $target/$platform/$path failed: $result"
               exit 1
             fi
           }
@@ -292,6 +292,11 @@ jobs:
             [ -f "$zip" ] || continue
             name="${zip##*/neoOMSI-"$VERSION"-}"
             name="${name%.zip}"
+            target="$branch"
+            if [[ "$name" == server-* ]]; then
+              target="$branch-server"
+              name="${name#server-}"
+            fi
             case "$name" in
               windows-x64) platform=win_x64 ;;
               windows-arm64) platform=win_arm64 ;;
@@ -304,13 +309,13 @@ jobs:
                 continue
                 ;;
             esac
-            dir="atlas/$platform"
+            dir="atlas/$target/$platform"
             mkdir -p "$dir"
             unzip -q "$zip" -d "$dir"
             while IFS= read -r -d '' file; do
               path="${file#"$dir"/}"
-              echo "Uploading $branch/$VERSION/$platform/$path"
-              upload "$platform" "$file" "$path"
+              echo "Uploading $target/$VERSION/$platform/$path"
+              upload "$target" "$platform" "$file" "$path"
             done < <(find "$dir" -type f -print0)
             uploaded=$((uploaded + 1))
           done
