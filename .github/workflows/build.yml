@@ -319,18 +319,55 @@ jobs:
             exit 1
           fi
 
-          base="${VERSION%%-*}"
-          changelog=""
-          if [ -f CHANGELOG.md ]; then
-            changelog="$(tr -d '\r' < CHANGELOG.md | awk -v v="$base" '
-              /^## / { if (found) exit; if ($2 == v) { found = 1; next } }
-              found { print }
-            ' | sed -e '/./,$!d')"
+          section() {
+            tr -d '\r' < CHANGELOG.md | awk -v v="## $1" 'index($0, v) == 1 && (length($0) == length(v) || substr($0, length(v) + 1, 1) == " ") {f = 1; next} f && /^## / {exit} f {print}'
+          }
+
+          : > changes.md
+          if [ "$CHANNEL" = "nightly" ]; then
+            previous_commit=""
+            previous="$(curl -fsS "$ATLAS_URL/$branch" 2>/dev/null | jq -r '.versions[]?.version' || true)"
+            while IFS= read -r candidate; do
+              [ -z "$candidate" ] && continue
+              [ "$candidate" = "$VERSION" ] && continue
+              [[ "$candidate" =~ \.g([0-9a-f]+)$ ]] || continue
+              if git rev-parse --verify --quiet "${BASH_REMATCH[1]}^{commit}" >/dev/null; then
+                previous_commit="$(git rev-parse "${BASH_REMATCH[1]}^{commit}")"
+                break
+              fi
+            done <<< "$previous"
+
+            if [ -n "$previous_commit" ]; then
+              fragments=()
+              while IFS= read -r fragment; do
+                [ "$fragment" = ".changes/README.md" ] && continue
+                [ -f "$fragment" ] && fragments+=("$fragment")
+              done < <(git diff --name-only --diff-filter=AM "$previous_commit" HEAD -- '.changes/*.md' || true)
+              if [ "${#fragments[@]}" -gt 0 ]; then
+                bash scripts/render-changelog-fragments.sh changes.md "${fragments[@]}"
+              fi
+            else
+              bash scripts/render-changelog-fragments.sh changes.md
+            fi
+          else
+            section "$VERSION" > changes.md
+            if ! grep -q '[^[:space:]]' changes.md && [ "$VERSION" != "${VERSION%%-*}" ]; then
+              section "${VERSION%%-*}" > changes.md
+            fi
+            if ! grep -q '[^[:space:]]' changes.md; then
+              bash scripts/render-changelog-fragments.sh changes.md
+            fi
           fi
-          if [ -z "$changelog" ]; then
-            echo "::warning::No changelog section for $base found, skipping changelog"
-            exit 0
+
+          if ! grep -q '[^[:space:]]' changes.md; then
+            if [ "$CHANNEL" = "nightly" ]; then
+              echo "- No notable user-facing changes since the previous nightly." > changes.md
+            else
+              echo "- Small changes and fixes." > changes.md
+            fi
           fi
+
+          changelog="$(sed -e '/./,$!d' changes.md)"
           jq -n --arg changelog "$changelog" '{changelog: $changelog}' \
             | curl -fsS -X POST \
                 -H "Authorization: Bearer $ATLAS_PUBLISH_TOKEN" \
