@@ -12,6 +12,7 @@ on:
           - stable
           - rc
           - nightly
+          - tag
           - Installer
         default: nightly
       build_number:
@@ -64,6 +65,7 @@ jobs:
       source_ref: ${{ steps.v.outputs.source_ref }}
       build_id: ${{ steps.v.outputs.build_id }}
       atlas_version: ${{ steps.v.outputs.atlas_version }}
+      atlas_branch: ${{ steps.v.outputs.atlas_branch }}
     steps:
       - name: Checkout source (GitLab)
         shell: bash
@@ -111,6 +113,18 @@ jobs:
                 v="${base}-nightly.g${short_engine}"
                 tag="nightly"
                 ;;
+              tag)
+                short_engine="$(git rev-parse --short=8 HEAD)"
+                v="${base}-dev.g${short_engine}"
+                tag="v${v}"
+                channel=developer
+                ref_head="${SOURCE_REF%%/*}"
+                ref_tail="${SOURCE_REF#*/}"
+                atlas_branch="$(printf '%s' "$ref_head" | tr -c 'A-Za-z0-9._-' '_')"
+                if [ "$ref_tail" != "$SOURCE_REF" ]; then
+                  atlas_branch="$atlas_branch/$(printf '%s' "$ref_tail" | tr -c 'A-Za-z0-9._-' '_')"
+                fi
+                ;;
               *)
                 echo "::error::Unknown release type: $channel"
                 exit 1
@@ -123,9 +137,14 @@ jobs:
             exit 1
           fi
           case "$channel" in
-            nightly) build_id="${v%%[-+]*}+${build_number}" ;;
+            nightly|developer) build_id="${v%%[-+]*}+${build_number}" ;;
             *) build_id="$v" ;;
           esac
+          if [ -z "${atlas_branch:-}" ]; then
+            atlas_branch="$channel"
+            [ "$atlas_branch" = "stable" ] && atlas_branch=release
+          fi
+          echo "atlas_branch=$atlas_branch" >> "$GITHUB_OUTPUT"
           if [ "$INPUT_LEGACY" = "true" ]; then
             atlas_version="$v"
           else
@@ -257,6 +276,7 @@ jobs:
     env:
       VERSION: ${{ needs.version.outputs.version }}
       ATLAS_VERSION: ${{ needs.version.outputs.atlas_version }}
+      ATLAS_BRANCH: ${{ needs.version.outputs.atlas_branch }}
       CHANNEL: ${{ needs.version.outputs.channel }}
     steps:
       - name: Checkout source (GitLab)
@@ -285,9 +305,7 @@ jobs:
             echo "::error::ATLAS_PUBLISH_TOKEN not set"
             exit 1
           fi
-          branch="$CHANNEL"
-          [ "$branch" = "stable" ] && branch=release
-          branch="$(printf '%s' "$branch" | tr -c 'A-Za-z0-9._-' '_')"
+          branch="$ATLAS_BRANCH"
           command -v unzip >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq unzip; }
 
           upload() {
