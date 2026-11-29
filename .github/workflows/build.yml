@@ -322,16 +322,14 @@ jobs:
           }
 
           uploaded=0
-          server_uploaded=0
           for zip in out/neoOMSI-"$VERSION"-*.zip; do
             [ -f "$zip" ] || continue
             name="${zip##*/neoOMSI-"$VERSION"-}"
             name="${name%.zip}"
-            target="$branch"
+            prefix=""
             if [[ "$name" == server-* ]]; then
-              target="$branch-server"
+              prefix="server_"
               name="${name#server-}"
-              server_uploaded=1
             fi
             case "$name" in
               windows-x64) platform=win_x64 ;;
@@ -345,13 +343,14 @@ jobs:
                 continue
                 ;;
             esac
-            dir="atlas/$target/$platform"
+            platform="$prefix$platform"
+            dir="atlas/$platform"
             mkdir -p "$dir"
             unzip -q "$zip" -d "$dir"
             while IFS= read -r -d '' file; do
               path="${file#"$dir"/}"
-              echo "Uploading $target/$ATLAS_VERSION/$platform/$path"
-              upload "$target" "$platform" "$file" "$path"
+              echo "Uploading $branch/$ATLAS_VERSION/$platform/$path"
+              upload "$branch" "$platform" "$file" "$path"
             done < <(find "$dir" -type f -print0)
             uploaded=$((uploaded + 1))
           done
@@ -412,15 +411,11 @@ jobs:
           fi
 
           changelog="$(sed -e '/./,$!d' changes.md)"
-          targets=("$branch")
-          [ "$server_uploaded" -eq 1 ] && targets+=("$branch-server")
-          for target in "${targets[@]}"; do
-            jq -n --arg changelog "$changelog" '{changelog: $changelog}' \
-              | curl -fsS -X POST \
-                  -H "Authorization: Bearer $ATLAS_PUBLISH_TOKEN" \
-                  -H "Content-Type: application/json" \
-                  -d @- "$ATLAS_URL/$target/$ATLAS_VERSION/changelog" > /dev/null
-          done
+          jq -n --arg changelog "$changelog" '{changelog: $changelog}' \
+            | curl -fsS -X POST \
+                -H "Authorization: Bearer $ATLAS_PUBLISH_TOKEN" \
+                -H "Content-Type: application/json" \
+                -d @- "$ATLAS_URL/$branch/$ATLAS_VERSION/changelog" > /dev/null
 
   atlas-installer:
     if: github.event_name == 'workflow_dispatch' && inputs.release_type == 'Installer' && !inputs.build_only
