@@ -338,6 +338,7 @@ jobs:
               [[ "$candidate" =~ \.g([0-9a-f]+)$ ]] || continue
               if git rev-parse --verify --quiet "${BASH_REMATCH[1]}^{commit}" >/dev/null; then
                 previous_commit="$(git rev-parse "${BASH_REMATCH[1]}^{commit}")"
+                echo "Previous nightly: $candidate ($previous_commit)"
                 break
               fi
             done <<< "$previous"
@@ -348,10 +349,12 @@ jobs:
                 [ "$fragment" = ".changes/README.md" ] && continue
                 [ -f "$fragment" ] && fragments+=("$fragment")
               done < <(git diff --name-only --diff-filter=AM "$previous_commit" HEAD -- '.changes/*.md' || true)
+              echo "Changelog fragments since previous nightly: ${#fragments[@]}"
               if [ "${#fragments[@]}" -gt 0 ]; then
                 bash scripts/render-changelog-fragments.sh changes.md "${fragments[@]}"
               fi
             else
+              echo "No previous nightly found, rendering all pending fragments"
               bash scripts/render-changelog-fragments.sh changes.md
             fi
           else
