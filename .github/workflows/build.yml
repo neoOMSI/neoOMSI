@@ -395,6 +395,7 @@ jobs:
         with:
           path: out
           merge-multiple: true
+          skip-decompress: true
       - name: Publish installer to Atlas
         shell: bash
         env:
