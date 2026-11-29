@@ -297,7 +297,7 @@ jobs:
       - name: Publish to Atlas
         shell: bash
         env:
-          ATLAS_URL: https://neo-atlas.tavaria.dev
+          ATLAS_URL: https://neo-atlas-f344.tavaria.dev
           ATLAS_PUBLISH_TOKEN: ${{ secrets.ATLAS_PUBLISH_TOKEN }}
         run: |
           set -euo pipefail
@@ -434,7 +434,7 @@ jobs:
       - name: Publish installer to Atlas
         shell: bash
         env:
-          ATLAS_URL: https://neo-atlas.tavaria.dev
+          ATLAS_URL: https://neo-atlas-f344.tavaria.dev
           ATLAS_PUBLISH_TOKEN: ${{ secrets.ATLAS_PUBLISH_TOKEN }}
         run: |
           set -euo pipefail
