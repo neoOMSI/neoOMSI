@@ -322,6 +322,7 @@ jobs:
           }
 
           uploaded=0
+          server_uploaded=0
           for zip in out/neoOMSI-"$VERSION"-*.zip; do
             [ -f "$zip" ] || continue
             name="${zip##*/neoOMSI-"$VERSION"-}"
@@ -330,6 +331,7 @@ jobs:
             if [[ "$name" == server-* ]]; then
               target="$branch-server"
               name="${name#server-}"
+              server_uploaded=1
             fi
             case "$name" in
               windows-x64) platform=win_x64 ;;
@@ -410,11 +412,15 @@ jobs:
           fi
 
           changelog="$(sed -e '/./,$!d' changes.md)"
-          jq -n --arg changelog "$changelog" '{changelog: $changelog}' \
-            | curl -fsS -X POST \
-                -H "Authorization: Bearer $ATLAS_PUBLISH_TOKEN" \
-                -H "Content-Type: application/json" \
-                -d @- "$ATLAS_URL/$branch/$ATLAS_VERSION/changelog" > /dev/null
+          targets=("$branch")
+          [ "$server_uploaded" -eq 1 ] && targets+=("$branch-server")
+          for target in "${targets[@]}"; do
+            jq -n --arg changelog "$changelog" '{changelog: $changelog}' \
+              | curl -fsS -X POST \
+                  -H "Authorization: Bearer $ATLAS_PUBLISH_TOKEN" \
+                  -H "Content-Type: application/json" \
+                  -d @- "$ATLAS_URL/$target/$ATLAS_VERSION/changelog" > /dev/null
+          done
 
   atlas-installer:
     if: github.event_name == 'workflow_dispatch' && inputs.release_type == 'Installer' && !inputs.build_only
