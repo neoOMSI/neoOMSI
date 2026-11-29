@@ -11,8 +11,8 @@ on:
           - rc
           - stable
         default: nightly
-      rc_id:
-        description: "RC ID (only for rc, e.g. 1 -> VERSION-rc.1)"
+      build_number:
+        description: "Build number (only for rc, e.g. 1 -> VERSION-rc.1)"
         type: string
         required: false
       previous:
@@ -54,14 +54,14 @@ jobs:
         shell: bash
         env:
           CHANNEL: ${{ inputs.release_type }}
-          INPUT_RC_ID: ${{ inputs.rc_id }}
+          INPUT_BUILD_NUMBER: ${{ inputs.build_number }}
           PREVIOUS: ${{ inputs.previous }}
         run: |
           set -euo pipefail
           base="$(sh scripts/version.sh)"
           case "$CHANNEL" in
             stable) VERSION="$base" ;;
-            rc) VERSION="${base}-rc.${INPUT_RC_ID:-0}" ;;
+            rc) VERSION="${base}-rc.${INPUT_BUILD_NUMBER:-0}" ;;
             nightly) VERSION="${base}-nightly.g$(git rev-parse --short=8 HEAD)" ;;
           esac
           branch="$CHANNEL"

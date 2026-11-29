@@ -14,10 +14,14 @@ on:
           - nightly
           - Installer
         default: nightly
-      rc_id:
-        description: "RC ID (only for rc, e.g. 1 -> VERSION-rc.1)"
+      build_number:
+        description: "Build number (required for rc, optional for nightly, defaults to the run number)"
         type: string
         required: false
+      legacy_version:
+        description: "Publish this build with legacy format"
+        type: boolean
+        default: false
       source_repo:
         description: "GitLab project path (blank uses neoOMSI/game or neoOMSI/installer)"
         type: string
@@ -26,17 +30,13 @@ on:
         description: "Reference of source (branch, tag, commit)"
         default: "main"
       build_only:
-        description: "Build only (skip publishing and Discord)"
+        description: "Build only (skip publishing)"
         type: boolean
         default: false
       github_release:
-        description: "Publish GitHub release and notify Discord"
+        description: "Publish GitHub release (Deprecated)"
         type: boolean
         default: false
-      notify_discord:
-        description: "Send Discord notification after release"
-        type: boolean
-        default: true
 
 concurrency:
   group: ${{ inputs.release_type == 'Installer' && 'installer' || inputs.build_only && 'build-only' || 'release' }}-${{ github.ref }}
@@ -63,6 +63,7 @@ jobs:
       source_branch: ${{ steps.v.outputs.source_branch }}
       source_ref: ${{ steps.v.outputs.source_ref }}
       build_id: ${{ steps.v.outputs.build_id }}
+      atlas_version: ${{ steps.v.outputs.atlas_version }}
     steps:
       - name: Checkout source (GitLab)
         shell: bash
@@ -78,7 +79,8 @@ jobs:
         shell: bash
         env:
           INPUT_TYPE: ${{ inputs.release_type }}
-          INPUT_RC_ID: ${{ inputs.rc_id }}
+          INPUT_BUILD_NUMBER: ${{ inputs.build_number }}
+          INPUT_LEGACY: ${{ inputs.legacy_version }}
         run: |
           if [ "$GITHUB_EVENT_NAME" = "push" ] && [ "$GITHUB_REF_TYPE" = "tag" ]; then
             v="${GITHUB_REF_NAME#v}"
@@ -97,11 +99,11 @@ jobs:
                 tag="v${v}"
                 ;;
               rc)
-                if ! printf '%s' "$INPUT_RC_ID" | grep -Eq '^[0-9A-Za-z.-]+$'; then
-                  echo "::error::rc_id missing or invalid (A-Z, a-z, 0-9, . and -)."
+                if [ -z "$INPUT_BUILD_NUMBER" ]; then
+                  echo "::error::build_number is required for rc."
                   exit 1
                 fi
-                v="${base}-rc.${INPUT_RC_ID}"
+                v="${base}-rc.${INPUT_BUILD_NUMBER}"
                 tag="v${v}"
                 ;;
               nightly)
@@ -115,9 +117,22 @@ jobs:
                 ;;
             esac
           fi
-          # A re-run can reuse successful matrix jobs, so keep the ID per run.
-          build_id="${v%%[-+]*}+gh.${GITHUB_RUN_ID}"
+          build_number="${INPUT_BUILD_NUMBER:-$GITHUB_RUN_NUMBER}"
+          if ! printf '%s' "$build_number" | grep -Eq '^[0-9A-Za-z.-]+$'; then
+            echo "::error::build_number invalid (A-Z, a-z, 0-9, . and -)."
+            exit 1
+          fi
+          case "$channel" in
+            nightly) build_id="${v%%[-+]*}+${build_number}" ;;
+            *) build_id="$v" ;;
+          esac
+          if [ "$INPUT_LEGACY" = "true" ]; then
+            atlas_version="$v"
+          else
+            atlas_version="$build_id"
+          fi
           echo "build_id=$build_id" >> "$GITHUB_OUTPUT"
+          echo "atlas_version=$atlas_version" >> "$GITHUB_OUTPUT"
           echo "version=$v" >> "$GITHUB_OUTPUT"
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
           echo "channel=$channel" >> "$GITHUB_OUTPUT"
@@ -241,6 +256,7 @@ jobs:
       contents: read
     env:
       VERSION: ${{ needs.version.outputs.version }}
+      ATLAS_VERSION: ${{ needs.version.outputs.atlas_version }}
       CHANNEL: ${{ needs.version.outputs.channel }}
     steps:
       - name: Checkout source (GitLab)
@@ -280,7 +296,7 @@ jobs:
               -H "Authorization: Bearer $ATLAS_PUBLISH_TOKEN" \
               -F "file=@$file" \
               -F "path=$path" \
-              "$ATLAS_URL/$target/$VERSION/$platform/upload" | tail -n 1)" || true
+              "$ATLAS_URL/$target/$ATLAS_VERSION/$platform/upload" | tail -n 1)" || true
             if [[ "$result" != *'"status":"done"'* ]]; then
               echo "::error::Upload of $target/$platform/$path failed: $result"
               exit 1
@@ -314,7 +330,7 @@ jobs:
             unzip -q "$zip" -d "$dir"
             while IFS= read -r -d '' file; do
               path="${file#"$dir"/}"
-              echo "Uploading $target/$VERSION/$platform/$path"
+              echo "Uploading $target/$ATLAS_VERSION/$platform/$path"
               upload "$target" "$platform" "$file" "$path"
             done < <(find "$dir" -type f -print0)
             uploaded=$((uploaded + 1))
@@ -334,7 +350,7 @@ jobs:
             previous="$(curl -fsS "$ATLAS_URL/$branch" 2>/dev/null | jq -r '.versions[]?.version' || true)"
             while IFS= read -r candidate; do
               [ -z "$candidate" ] && continue
-              [ "$candidate" = "$VERSION" ] && continue
+              [ "$candidate" = "$ATLAS_VERSION" ] && continue
               [[ "$candidate" =~ \.g([0-9a-f]+)$ ]] || continue
               if git rev-parse --verify --quiet "${BASH_REMATCH[1]}^{commit}" >/dev/null; then
                 previous_commit="$(git rev-parse "${BASH_REMATCH[1]}^{commit}")"
@@ -380,7 +396,7 @@ jobs:
             | curl -fsS -X POST \
                 -H "Authorization: Bearer $ATLAS_PUBLISH_TOKEN" \
                 -H "Content-Type: application/json" \
-                -d @- "$ATLAS_URL/$branch/$VERSION/changelog" > /dev/null
+                -d @- "$ATLAS_URL/$branch/$ATLAS_VERSION/changelog" > /dev/null
 
   atlas-installer:
     if: github.event_name == 'workflow_dispatch' && inputs.release_type == 'Installer' && !inputs.build_only
@@ -484,16 +500,3 @@ jobs:
         if: ${{ needs.version.outputs.channel == 'stable' }}
         shell: bash
         run: gh release edit "$TAG" --latest --prerelease=false
-      - name: Notify Discord
-        if: ${{ github.event_name != 'workflow_dispatch' || inputs.notify_discord != false }}
-        shell: bash
-        env:
-          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
-        run: |
-          if [ -z "$DISCORD_WEBHOOK_URL" ]; then
-            echo "DISCORD_WEBHOOK_URL not set, skipping"
-            exit 0
-          fi
-          content="$(printf '<@&1555697320824148078>\n\n`%s` is now available\n-# The changes can be found on our release page: <https://neoomsi.com/releases/>' "$VERSION")"
-          jq -n --arg content "$content" '{content: $content, allowed_mentions: {parse: ["roles"]}}' \
-            | curl -fsS -X POST -H "Content-Type: application/json" -d @- "$DISCORD_WEBHOOK_URL"
