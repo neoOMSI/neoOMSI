@@ -414,25 +414,30 @@ jobs:
             [ -f "$file" ] || continue
             name="${file##*/}"
             case "$name" in
-              *-windows-x64.*) platform=win_x64 ;;
-              *-windows-arm64.*) platform=win_arm64 ;;
-              *-macos-x64.*) platform=mac_x64 ;;
-              *-macos-arm64.*) platform=mac_arm64 ;;
-              *-linux-x64.*) platform=linux_x64 ;;
-              *-linux-arm64.*) platform=linux_arm64 ;;
+              *-windows-x64.exe) platform=win_x64; target=neoOMSI-Installer.exe ;;
+              *-windows-arm64.exe) platform=win_arm64; target=neoOMSI-Installer.exe ;;
+              *-macos-x64.zip) platform=mac_x64; target=neoOMSI-Installer.zip ;;
+              *-macos-arm64.zip) platform=mac_arm64; target=neoOMSI-Installer.zip ;;
+              *-linux-x64.tar.gz) platform=linux_x64; target=neoOMSI-Installer ;;
+              *-linux-arm64.tar.gz) platform=linux_arm64; target=neoOMSI-Installer ;;
               *)
                 echo "Skipping $name"
                 continue
                 ;;
             esac
-            echo "Uploading installer/$version/$platform/$name"
+            if [[ "$name" == *.tar.gz ]]; then
+              mkdir -p "extract/$platform"
+              tar -xzf "$file" -C "extract/$platform"
+              file="extract/$platform/neoomsi-installer"
+            fi
+            echo "Uploading installer/$version/$platform/$target"
             result="$(curl -sS -N -X POST \
               -H "Authorization: Bearer $ATLAS_PUBLISH_TOKEN" \
               -F "file=@$file" \
-              -F "path=$name" \
+              -F "path=$target" \
               "$ATLAS_URL/installer/$version/$platform/upload" | tail -n 1)" || true
             if [[ "$result" != *'"status":"done"'* ]]; then
-              echo "::error::Upload of $platform/$name failed: $result"
+              echo "::error::Upload of $platform/$target failed: $result"
               exit 1
             fi
             uploaded=$((uploaded + 1))
