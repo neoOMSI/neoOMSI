@@ -34,6 +34,10 @@ on:
         description: "Build only (skip publishing)"
         type: boolean
         default: false
+      native_windows_arm64:
+        description: "Build-only comparison on the native Windows ARM64 runner"
+        type: boolean
+        default: false
       github_release:
         description: "Publish GitHub release (Deprecated)"
         type: boolean
@@ -61,6 +65,7 @@ jobs:
       tag: ${{ steps.v.outputs.tag }}
       source_sha: ${{ steps.v.outputs.source_sha }}
       source_repo: ${{ steps.v.outputs.source_repo }}
+      prepared_upscalers: ${{ steps.v.outputs.prepared_upscalers }}
       source_branch: ${{ steps.v.outputs.source_branch }}
       source_ref: ${{ steps.v.outputs.source_ref }}
       build_id: ${{ steps.v.outputs.build_id }}
@@ -157,6 +162,10 @@ jobs:
           echo "channel=$channel" >> "$GITHUB_OUTPUT"
           echo "source_sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
           echo "source_repo=$SOURCE_REPO" >> "$GITHUB_OUTPUT"
+          if git grep -q NEOOMSI_PREPARED_UPSCALERS -- scripts/ci/package-windows.ps1 &&
+             git grep -q NEOOMSI_PREPARED_UPSCALERS -- scripts/ci/package-posix.sh; then
+            echo 'prepared_upscalers=true' >> "$GITHUB_OUTPUT"
+          fi
           echo "source_branch=$(git branch --show-current)" >> "$GITHUB_OUTPUT"
           echo "source_ref=$SOURCE_REF" >> "$GITHUB_OUTPUT"
       - shell: bash
@@ -183,7 +192,8 @@ jobs:
     secrets: inherit
     with:
       platform: windows
-      runner: windows-latest
+      runner: ${{ matrix.arch == 'arm64' && inputs.build_only && inputs.native_windows_arm64 && 'windows-11-arm' || 'windows-latest' }}
+      parallel_runtime: ${{ matrix.arch == 'x64' && needs.version.outputs.prepared_upscalers == 'true' }}
       target: ${{ matrix.target }}
       arch: ${{ matrix.arch }}
       version: ${{ needs.version.outputs.version }}
@@ -244,6 +254,7 @@ jobs:
     with:
       platform: linux
       runner: ${{ matrix.runner }}
+      parallel_runtime: ${{ needs.version.outputs.prepared_upscalers == 'true' }}
       arch: ${{ matrix.arch }}
       version: ${{ needs.version.outputs.version }}
       channel: ${{ needs.version.outputs.channel }}
@@ -293,6 +304,7 @@ jobs:
       - uses: actions/download-artifact@v8
         with:
           path: out
+          pattern: "{windows,macos,linux}-*"
           merge-multiple: true
       - name: Publish to Atlas
         shell: bash
@@ -511,6 +523,7 @@ jobs:
       - uses: actions/download-artifact@v8
         with:
           path: out
+          pattern: "{windows,macos,linux}-*"
           merge-multiple: true
       - name: Publish release
         shell: bash
