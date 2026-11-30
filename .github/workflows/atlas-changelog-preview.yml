@@ -15,10 +15,6 @@ on:
         description: "Build number (only for rc, e.g. 1 -> VERSION-rc.1)"
         type: string
         required: false
-      previous:
-        description: "Previous nightly version or commit (blank uses the newest published nightly on Atlas)"
-        type: string
-        required: false
       source_repo:
         description: "GitLab project path"
         type: string
@@ -55,7 +51,6 @@ jobs:
         env:
           CHANNEL: ${{ inputs.release_type }}
           INPUT_BUILD_NUMBER: ${{ inputs.build_number }}
-          PREVIOUS: ${{ inputs.previous }}
         run: |
           set -euo pipefail
           base="$(sh scripts/version.sh)"
@@ -74,51 +69,42 @@ jobs:
           }
 
           : > changes.md
-          if [ "$CHANNEL" = "nightly" ]; then
-            if [ -n "$PREVIOUS" ]; then
-              previous="$PREVIOUS"
-            else
-              previous="$(curl -fsS "$ATLAS_URL/$branch" 2>/dev/null | jq -r '.versions[]?.version' || true)"
-            fi
-            echo "Candidates:"
-            printf '%s\n' "$previous"
-
-            previous_commit=""
-            while IFS= read -r candidate; do
-              [ -z "$candidate" ] && continue
-              [ "$candidate" = "$VERSION" ] && continue
-              sha="$candidate"
-              [[ "$candidate" =~ \.g([0-9a-f]+)$ ]] && sha="${BASH_REMATCH[1]}"
-              if git rev-parse --verify --quiet "$sha^{commit}" >/dev/null; then
-                previous_commit="$(git rev-parse "$sha^{commit}")"
-                echo "Previous nightly: $candidate ($previous_commit)"
-                break
-              fi
-              echo "Skipping $candidate: commit $sha not found"
-            done <<< "$previous"
-
-            if [ -n "$previous_commit" ]; then
-              fragments=()
-              while IFS= read -r fragment; do
-                [ "$fragment" = ".changes/README.md" ] && continue
-                [ -f "$fragment" ] && fragments+=("$fragment")
-              done < <(git diff --name-only --diff-filter=AM "$previous_commit" HEAD -- '.changes/*.md' || true)
-              echo "Changelog fragments since previous nightly: ${#fragments[@]}"
-              printf '  %s\n' "${fragments[@]}"
-              if [ "${#fragments[@]}" -gt 0 ]; then
-                bash scripts/render-changelog-fragments.sh changes.md "${fragments[@]}"
-              fi
-            else
-              echo "No previous nightly found, rendering all pending fragments"
-              bash scripts/render-changelog-fragments.sh changes.md
-            fi
-          else
+          if [ "$CHANNEL" != "nightly" ]; then
             section "$VERSION" > changes.md
             if ! grep -q '[^[:space:]]' changes.md && [ "$VERSION" != "${VERSION%%-*}" ]; then
               section "${VERSION%%-*}" > changes.md
             fi
-            if ! grep -q '[^[:space:]]' changes.md; then
-              bash scripts/render-changelog-fragments.sh changes.md
+          fi
+
+          if ! grep -q '[^[:space:]]' changes.md; then
+            code="$(curl -sS -o versions.json -w '%{http_code}' "$ATLAS_URL/$branch?unreleased=true")" || code=000
+            case "$code" in
+              200) ;;
+              404) echo '{}' > versions.json ;;
+              *)
+                echo "::error::Atlas $branch returned HTTP $code"
+                exit 1
+                ;;
+            esac
+            echo "Versions on Atlas: $(jq '.versions // [] | length' versions.json)"
+
+            published="$(
+              jq -r --arg v "$VERSION" '.versions[]? | select(.version != $v) | .changelog // empty' versions.json \
+                | grep -oE '[[(]![0-9]+' | cut -c3- | sort -u || true
+            )"
+            echo "Published changelog entries: $(grep -c . <<< "$published" || true)"
+
+            fragments=()
+            for fragment in .changes/*.md; do
+              name="${fragment##*/}"
+              [ "$name" = "README.md" ] && continue
+              grep -qx "${name%%.*}" <<< "$published" && continue
+              fragments+=("$fragment")
+            done
+            echo "Unpublished changelog fragments: ${#fragments[@]}"
+            printf '  %s\n' "${fragments[@]}"
+            if [ "${#fragments[@]}" -gt 0 ]; then
+              bash scripts/render-changelog-fragments.sh changes.md "${fragments[@]}"
             fi
           fi
 
