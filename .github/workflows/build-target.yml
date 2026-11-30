@@ -76,7 +76,7 @@ env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: 0
   CARGO_NET_RETRY: 10
-  SOURCE_HOST: gitlab.com
+  SOURCE_HOST: git.tavaria.dev
   neoomsi_VERSION: ${{ inputs.version }}
   neoomsi_BUILD_CHANNEL: ${{ inputs.channel }}
   neoomsi_TARGET: ${{ inputs.target }}
