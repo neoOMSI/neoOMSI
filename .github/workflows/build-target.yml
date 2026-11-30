@@ -50,10 +50,14 @@ on:
         description: Update identity shared by all targets in the release build.
         type: string
       cache_write:
-        description: Whether this build may save Rust cache entries.
+        description: Whether this build may save cache entries.
         required: false
         default: false
         type: boolean
+      parallel_runtime:
+        description: Prepare the native upscaling runtime on a separate runner.
+        type: boolean
+        default: false
       direct_artifact:
         description: Upload only the client ZIP as an unwrapped downloadable artifact.
         required: false
@@ -72,7 +76,7 @@ env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: 0
   CARGO_NET_RETRY: 10
-  SOURCE_HOST: gitlab.com
+  SOURCE_HOST: git.tavaria.dev
   neoomsi_VERSION: ${{ inputs.version }}
   neoomsi_BUILD_CHANNEL: ${{ inputs.channel }}
   neoomsi_TARGET: ${{ inputs.target }}
@@ -82,7 +86,8 @@ jobs:
   build:
     runs-on: ${{ inputs.runner }}
     steps:
-      - name: Checkout source (GitLab)
+      - &checkout-source
+        name: Checkout source (GitLab)
         shell: bash
         env:
           SOURCE_TOKEN: ${{ secrets.SOURCE_TOKEN }}
@@ -114,7 +119,8 @@ jobs:
             printf 'CI_PIPELINE_IID=%s\n' "$GITHUB_RUN_ID"
           } >> "$GITHUB_ENV"
 
-      - name: Rust toolchain
+      - &native-toolchain
+        name: Rust toolchain
         if: inputs.target == ''
         uses: dtolnay/rust-toolchain@stable
 
@@ -128,6 +134,16 @@ jobs:
         with:
           key: ${{ inputs.target != '' && inputs.target || inputs.arch }}
           save-if: ${{ inputs.cache_write }}
+
+      - name: Restore verified SDK archives
+        id: sdk-cache
+        if: inputs.arch == 'x64' && inputs.platform == 'windows' && !inputs.parallel_runtime
+        uses: actions/cache/restore@v5
+        with:
+          path: |
+            target/steam-audio/steamaudio_*.zip
+            target/upscale-sdk/streamline/streamline-sdk-*.zip
+          key: sdk-archives-windows-x64-${{ hashFiles('scripts/fetch-steam-audio.ps1', 'scripts/upscale-sdk-lock.json') }}
 
       # A PR can modify scripts/ci/setup-windows-deps.ps1. Do not execute that
       # untrusted version while GH_TOKEN is present. PR builds use the copy from
@@ -167,47 +183,76 @@ jobs:
         shell: cmd
         run: scripts\build-windows.cmd ${{ inputs.target }}
 
+      - name: Check native Windows ARM64 build inputs
+        if: inputs.platform == 'windows' && inputs.arch == 'arm64' && inputs.runner == 'windows-11-arm'
+        shell: pwsh
+        run: |
+          foreach ($file in @('neoomsi.exe', 'dxcompiler.dll', 'dxil.dll', 'legacy-plugin-host32.exe')) {
+            $expected = if ($file -eq 'legacy-plugin-host32.exe') { 0x014c } else { 0xaa64 }
+            $reader = [IO.BinaryReader]::new([IO.File]::OpenRead((Resolve-Path "dist/windows/$file").Path))
+            try {
+              $reader.BaseStream.Position = 0x3c
+              $reader.BaseStream.Position = $reader.ReadUInt32()
+              if ($reader.ReadUInt32() -ne 0x00004550 -or $reader.ReadUInt16() -ne $expected) {
+                throw "Unexpected PE architecture: $file"
+              }
+            } finally {
+              $reader.Dispose()
+            }
+          }
+
       - name: Build
         if: inputs.platform == 'macos'
         shell: bash
         run: scripts/build-macos.sh
 
-      - name: System libraries
+      - name: Upload macOS ARM64 Cargo timings
+        if: inputs.platform == 'macos' && inputs.arch == 'arm64'
+        uses: actions/upload-artifact@v7
+        with:
+          name: timings-macos-arm64
+          path: target/cargo-timings/cargo-timing.html
+          if-no-files-found: ignore
+          retention-days: 1
+
+      - &linux-dependencies
+        name: System libraries
         if: inputs.platform == 'linux'
         shell: bash
-        run: bash scripts/ci/setup-linux-deps.sh
+        run: &setup-linux bash scripts/ci/setup-linux-deps.sh
 
       - name: Build the game
         if: inputs.platform == 'linux'
         shell: bash
-        env:
+        env: &linux-rustflags
           RUSTFLAGS: "-C linker=clang -C link-arg=-fuse-ld=lld"
         run: scripts/build-linux.sh
 
       - name: Build the server
         if: inputs.platform == 'linux'
         shell: bash
-        env:
-          RUSTFLAGS: "-C linker=clang -C link-arg=-fuse-ld=lld"
+        env: *linux-rustflags
         run: scripts/build-server.sh
 
-      - name: Install cargo-nextest
-        if: inputs.platform == 'linux'
-        uses: taiki-e/install-action@v2
-        with:
-          tool: cargo-nextest
-
-      - name: Validate shaders
-        if: inputs.platform == 'linux' && inputs.arch == 'x64'
-        shell: bash
-        env:
-          RUSTFLAGS: "-C linker=clang -C link-arg=-fuse-ld=lld"
-        run: cargo nextest run --locked --release -p render -E 'test(shaders_validate_and_match_the_uniforms)'
-
       - name: Package
-        if: inputs.platform == 'windows'
+        if: inputs.platform == 'windows' && !inputs.parallel_runtime
         shell: pwsh
-        run: powershell -ExecutionPolicy Bypass -File scripts/ci/package-windows.ps1 -Arch ${{ inputs.arch }} -Version $env:neoomsi_VERSION
+        run: &package-windows powershell -ExecutionPolicy Bypass -File scripts/ci/package-windows.ps1 -Arch ${{ inputs.arch }} -Version $env:neoomsi_VERSION
+
+      - name: Save verified SDK archives
+        if: >-
+          steps.sdk-cache.outcome == 'success' &&
+          steps.sdk-cache.outputs.cache-hit != 'true' &&
+          inputs.cache_write && inputs.source_repository == 'neoOMSI/game' &&
+          inputs.source_branch == 'main' &&
+          hashFiles('target/steam-audio/steamaudio_*.zip') != '' &&
+          hashFiles('target/upscale-sdk/streamline/streamline-sdk-*.zip') != ''
+        uses: actions/cache/save@v5
+        with:
+          path: |
+            target/steam-audio/steamaudio_*.zip
+            target/upscale-sdk/streamline/streamline-sdk-*.zip
+          key: ${{ steps.sdk-cache.outputs.cache-primary-key }}
 
       - name: Package
         if: inputs.platform == 'macos'
@@ -215,23 +260,168 @@ jobs:
         run: bash scripts/ci/package-posix.sh macos ${{ inputs.arch }} "$neoomsi_VERSION"
 
       - name: Package
-        if: inputs.platform == 'linux'
+        if: inputs.platform == 'linux' && !inputs.parallel_runtime
         shell: bash
-        run: bash scripts/ci/package-posix.sh linux ${{ inputs.arch }} "$neoomsi_VERSION"
+        run: &package-linux bash scripts/ci/package-posix.sh linux ${{ inputs.arch }} "$neoomsi_VERSION"
 
-      - name: Upload packaged build
-        if: ${{ !inputs.direct_artifact }}
+      - name: Archive packaging inputs
+        if: inputs.parallel_runtime
+        shell: bash
+        run: |
+          files=(dist)
+          if [ "$RUNNER_OS" = Windows ]; then
+            for path in "target/$neoomsi_TARGET/release/"{neoomsi.pdb,neoomsi-perf.exe}; do
+              if [ -f "$path" ]; then files+=("$path"); fi
+            done
+          fi
+          tar -cf release-input.tar "${files[@]}"
+
+      - name: Upload packaging inputs
+        if: inputs.parallel_runtime
         uses: actions/upload-artifact@v7
         with:
+          name: intermediate-build-${{ inputs.platform }}-${{ inputs.arch }}
+          path: release-input.tar
+          if-no-files-found: error
+          overwrite: true
+          compression-level: 0
+          retention-days: 1
+
+      - name: Upload packaged build
+        if: ${{ !inputs.direct_artifact && !inputs.parallel_runtime }}
+        uses: actions/upload-artifact@v7
+        with: &packaged-build
           name: ${{ inputs.platform }}-${{ inputs.arch }}
           path: out/*.zip
           compression-level: 0
           retention-days: ${{ inputs.retention_days }}
 
       - name: Upload direct PR build
-        if: inputs.direct_artifact
+        if: inputs.direct_artifact && !inputs.parallel_runtime
         uses: actions/upload-artifact@v7
-        with:
+        with: &direct-build
           path: out/neoOMSI-${{ inputs.version }}-${{ inputs.platform }}-${{ inputs.arch }}.zip
           archive: false
           retention-days: ${{ inputs.retention_days }}
+
+  upscalers:
+    if: inputs.parallel_runtime
+    runs-on: ${{ inputs.runner }}
+    steps:
+      - *checkout-source
+      - name: Identify runner image
+        id: image
+        shell: bash
+        run: |
+          test -n "$ImageVersion"
+          echo "version=$ImageVersion" >> "$GITHUB_OUTPUT"
+      - name: Restore native runtime
+        id: runtime
+        uses: actions/cache/restore@v5
+        with:
+          path: release-upscalers
+          key: upscalers-v1-${{ inputs.runner }}-${{ inputs.arch }}-${{ steps.image.outputs.version }}-${{ hashFiles('scripts/prepare-upscale-sdk.*', 'scripts/ci/setup-linux-deps.sh', 'scripts/upscale-sdk-lock.json', 'scripts/patches/**', 'crates/render/native/upscale/**') }}
+      - name: System libraries
+        if: inputs.platform == 'linux' && steps.runtime.outputs.cache-hit != 'true'
+        shell: bash
+        run: *setup-linux
+      - name: Prepare Windows upscalers
+        if: inputs.platform == 'windows' && steps.runtime.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: ./scripts/prepare-upscale-sdk.ps1 -NoProbe -Dest release-upscalers
+      - name: Prepare Linux upscalers
+        if: inputs.platform == 'linux' && steps.runtime.outputs.cache-hit != 'true'
+        shell: bash
+        run: bash scripts/prepare-upscale-sdk.sh --dest release-upscalers
+      - name: Upload native runtime
+        uses: actions/upload-artifact@v7
+        with:
+          name: intermediate-upscalers-${{ inputs.platform }}-${{ inputs.arch }}
+          path: release-upscalers/
+          if-no-files-found: error
+          overwrite: true
+          compression-level: 0
+          retention-days: 1
+      - name: Save native runtime
+        if: >-
+          steps.runtime.outputs.cache-hit != 'true' &&
+          inputs.cache_write && inputs.source_repository == 'neoOMSI/game' &&
+          inputs.source_branch == 'main'
+        uses: actions/cache/save@v5
+        with:
+          path: release-upscalers
+          key: ${{ steps.runtime.outputs.cache-primary-key }}
+
+  package:
+    if: inputs.parallel_runtime
+    needs: [build, upscalers]
+    runs-on: ${{ inputs.runner }}
+    env:
+      NEOOMSI_PREPARED_UPSCALERS: release-upscalers
+    steps:
+      - *checkout-source
+      - name: Download packaging inputs
+        uses: actions/download-artifact@v8
+        with:
+          name: intermediate-build-${{ inputs.platform }}-${{ inputs.arch }}
+      - name: Download native runtime
+        uses: actions/download-artifact@v8
+        with:
+          name: intermediate-upscalers-${{ inputs.platform }}-${{ inputs.arch }}
+          path: release-upscalers
+      - name: Extract packaging inputs
+        shell: bash
+        run: tar -xf release-input.tar
+      - name: Restore Steam Audio archive
+        id: steam-audio
+        if: inputs.platform == 'windows' && inputs.arch == 'x64'
+        uses: actions/cache/restore@v5
+        with:
+          path: target/steam-audio/steamaudio_*.zip
+          key: steam-audio-windows-${{ hashFiles('scripts/fetch-steam-audio.ps1') }}
+      - name: Package Windows
+        if: inputs.platform == 'windows'
+        shell: pwsh
+        run: *package-windows
+      - name: Save Steam Audio archive
+        if: >-
+          steps.steam-audio.outcome == 'success' &&
+          steps.steam-audio.outputs.cache-hit != 'true' &&
+          inputs.cache_write && inputs.source_repository == 'neoOMSI/game' &&
+          inputs.source_branch == 'main'
+        uses: actions/cache/save@v5
+        with:
+          path: target/steam-audio/steamaudio_*.zip
+          key: ${{ steps.steam-audio.outputs.cache-primary-key }}
+      - name: Package Linux
+        if: inputs.platform == 'linux'
+        shell: bash
+        run: *package-linux
+      - name: Upload packaged build
+        if: ${{ !inputs.direct_artifact }}
+        uses: actions/upload-artifact@v7
+        with: *packaged-build
+      - name: Upload direct PR build
+        if: inputs.direct_artifact
+        uses: actions/upload-artifact@v7
+        with: *direct-build
+
+  shaders:
+    if: inputs.platform == 'linux' && inputs.arch == 'x64'
+    runs-on: ${{ inputs.runner }}
+    env: *linux-rustflags
+    steps:
+      - *checkout-source
+      - *native-toolchain
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: shaders-x64
+          save-if: ${{ inputs.cache_write }}
+      - *linux-dependencies
+      - name: Install cargo-nextest
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-nextest
+      - name: Validate shaders
+        shell: bash
+        run: cargo nextest run --locked --release -p render -E 'test(shaders_validate_and_match_the_uniforms)'

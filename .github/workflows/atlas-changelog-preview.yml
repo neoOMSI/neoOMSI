@@ -27,7 +27,7 @@ permissions:
   contents: read
 
 env:
-  SOURCE_HOST: gitlab.com
+  SOURCE_HOST: git.tavaria.dev
   SOURCE_REPO: ${{ inputs.source_repo }}
   ATLAS_URL: https://neo-atlas-f344.tavaria.dev
 
