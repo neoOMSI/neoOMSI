@@ -125,6 +125,15 @@ jobs:
         with:
           targets: ${{ matrix.target }}
 
+      - name: Cache installer Rust dependencies
+        if: inputs.source_repository == 'neoOMSI/installer' && inputs.source_ref == 'main'
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: installer-${{ matrix.runner }}-${{ matrix.target }}
+          cache-bin: false
+          cache-workspace-crates: false
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
       - name: Test installer on native targets
         if: matrix.platform == 'linux' || (matrix.platform == 'windows' && matrix.arch == 'x64') || matrix.platform == 'macos'
         shell: bash
