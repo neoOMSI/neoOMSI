@@ -22,6 +22,7 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
+  SOURCE_HOST: git.tavaria.dev
   INSTALLER_REPO: ${{ inputs.source_repository }}
 
 jobs:
@@ -45,9 +46,9 @@ jobs:
           auth="$(printf 'oauth2:%s' "$SOURCE_TOKEN" | base64 | tr -d '\r\n')"
           echo "::add-mask::$auth"
           git init -q
-          GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.https://gitlab.com/.extraheader \
+          GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0="http.https://${SOURCE_HOST}/.extraheader" \
             GIT_CONFIG_VALUE_0="Authorization: Basic $auth" \
-            git fetch --depth=1 --no-tags -- "https://gitlab.com/$INSTALLER_REPO.git" "$INSTALLER_REF"
+            git fetch --depth=1 --no-tags -- "https://${SOURCE_HOST}/$INSTALLER_REPO.git" "$INSTALLER_REF"
           commit="$(git rev-parse 'FETCH_HEAD^{commit}')"
           echo "commit=$commit" >> "$GITHUB_OUTPUT"
           version="$(git show "$commit:Cargo.toml" 2>/dev/null | tr -d '\r' | sed -n 's/^version *= *"\(.*\)"/\1/p' | head -n 1)"
@@ -107,9 +108,9 @@ jobs:
           auth="$(printf 'oauth2:%s' "$SOURCE_TOKEN" | base64 | tr -d '\r\n')"
           echo "::add-mask::$auth"
           git init -q
-          GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.https://gitlab.com/.extraheader \
+          GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0="http.https://${SOURCE_HOST}/.extraheader" \
             GIT_CONFIG_VALUE_0="Authorization: Basic $auth" \
-            git fetch --depth=1 --no-tags -- "https://gitlab.com/$INSTALLER_REPO.git" "$INSTALLER_COMMIT"
+            git fetch --depth=1 --no-tags -- "https://${SOURCE_HOST}/$INSTALLER_REPO.git" "$INSTALLER_COMMIT"
           git checkout --detach FETCH_HEAD
 
       - name: Linux system libraries
