@@ -80,7 +80,7 @@ jobs:
             artifact: neoOMSI-Installer-macos-arm64.zip
           - platform: macos
             arch: x64
-            runner: macos-latest
+            runner: macos-15-intel
             target: x86_64-apple-darwin
             artifact: neoOMSI-Installer-macos-x64.zip
           - platform: linux
@@ -126,7 +126,7 @@ jobs:
           targets: ${{ matrix.target }}
 
       - name: Test installer on native targets
-        if: matrix.platform == 'linux' || (matrix.platform == 'windows' && matrix.arch == 'x64') || (matrix.platform == 'macos' && matrix.arch == 'arm64')
+        if: matrix.platform == 'linux' || (matrix.platform == 'windows' && matrix.arch == 'x64') || matrix.platform == 'macos'
         shell: bash
         run: cargo test --release --locked --target "$TARGET"
 
