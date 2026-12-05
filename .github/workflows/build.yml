@@ -318,15 +318,17 @@ jobs:
             exit 1
           fi
           branch="$ATLAS_BRANCH"
-          if [ "$CHANNEL" = nightly ]; then
-            for target in windows-x64 windows-arm64 linux-x64 linux-arm64; do
-              archive="out/neoOMSI-$VERSION-server-$target.zip"
-              if [ ! -s "$archive" ]; then
-                echo "::error::Missing or empty nightly dedicated server package: $archive"
-                exit 1
-              fi
-            done
-          fi
+          case "$CHANNEL" in
+            stable|rc|nightly)
+              for target in windows-x64 windows-arm64 linux-x64 linux-arm64; do
+                archive="out/neoOMSI-$VERSION-server-$target.zip"
+                if [ ! -s "$archive" ]; then
+                  echo "::error::Missing or empty $CHANNEL dedicated server package: $archive"
+                  exit 1
+                fi
+              done
+              ;;
+          esac
 
           command -v unzip >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq unzip; }
 
