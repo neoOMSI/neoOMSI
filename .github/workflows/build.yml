@@ -48,6 +48,7 @@ env:
   CARGO_INCREMENTAL: 0
   CARGO_NET_RETRY: 10
   SOURCE_HOST: git.tavaria.dev
+  ATLAS_URL: ${{ secrets.ATLAS_URL }}
   SOURCE_REPO: neoOMSI/game
   SOURCE_REF: ${{ inputs.source_ref || (github.ref_type == 'tag' && github.ref_name) || 'main' }}
 
@@ -288,6 +289,22 @@ jobs:
       ATLAS_BRANCH: ${{ needs.version.outputs.atlas_branch }}
       CHANNEL: ${{ needs.version.outputs.channel }}
     steps:
+      - name: Wait for Atlas
+        shell: bash
+        run: |
+          for attempt in $(seq 1 30); do
+            code="$(curl -sS -o /dev/null -w '%{http_code}' --max-time 10 "$ATLAS_URL/")" || code=000
+            case "$code" in
+              2??)
+                echo "Atlas available (HTTP $code)"
+                exit 0
+                ;;
+            esac
+            echo "Atlas unavailable (HTTP $code), attempt $attempt/30"
+            sleep 10
+          done
+          echo "::error::Atlas at $ATLAS_URL not available"
+          exit 1
       - name: Checkout source (GitLab)
         shell: bash
         env:
@@ -307,7 +324,6 @@ jobs:
       - name: Publish to Atlas
         shell: bash
         env:
-          ATLAS_URL: https://neo-atlas-f344.tavaria.dev
           ATLAS_PUBLISH_TOKEN: ${{ secrets.ATLAS_PUBLISH_TOKEN }}
         run: |
           set -euo pipefail
@@ -448,6 +464,22 @@ jobs:
     env:
       VERSION: ${{ needs.installer.outputs.version }}
     steps:
+      - name: Wait for Atlas
+        shell: bash
+        run: |
+          for attempt in $(seq 1 30); do
+            code="$(curl -sS -o /dev/null -w '%{http_code}' --max-time 10 "$ATLAS_URL/")" || code=000
+            case "$code" in
+              2??)
+                echo "Atlas available (HTTP $code)"
+                exit 0
+                ;;
+            esac
+            echo "Atlas unavailable (HTTP $code), attempt $attempt/30"
+            sleep 10
+          done
+          echo "::error::Atlas at $ATLAS_URL not available"
+          exit 1
       - uses: actions/download-artifact@v8
         with:
           path: out
@@ -456,7 +488,6 @@ jobs:
       - name: Publish installer to Atlas
         shell: bash
         env:
-          ATLAS_URL: https://neo-atlas-f344.tavaria.dev
           ATLAS_PUBLISH_TOKEN: ${{ secrets.ATLAS_PUBLISH_TOKEN }}
         run: |
           set -euo pipefail
