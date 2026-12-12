@@ -12,9 +12,13 @@ on:
           - stable
           - rc
           - nightly
-          - tag
+          - custom
           - Installer
         default: nightly
+      custom_tag:
+        description: "Tag (only for custom, blank uses source ref)"
+        type: string
+        required: false
       build_number:
         description: "Build number (required for rc, optional for nightly, defaults to the run number)"
         type: string
@@ -23,10 +27,6 @@ on:
         description: "Publish this build with legacy format"
         type: boolean
         default: false
-      source_repo:
-        description: "GitLab project path (blank uses neoOMSI/game or neoOMSI/installer)"
-        type: string
-        required: false
       source_ref:
         description: "Reference of source (branch, tag, commit)"
         default: "main"
@@ -52,7 +52,7 @@ env:
   CARGO_INCREMENTAL: 0
   CARGO_NET_RETRY: 10
   SOURCE_HOST: git.tavaria.dev
-  SOURCE_REPO: ${{ inputs.source_repo || 'neoOMSI/game' }}
+  SOURCE_REPO: neoOMSI/game
   SOURCE_REF: ${{ inputs.source_ref || (github.ref_type == 'tag' && github.ref_name) || 'main' }}
 
 jobs:
@@ -88,6 +88,7 @@ jobs:
           INPUT_TYPE: ${{ inputs.release_type }}
           INPUT_BUILD_NUMBER: ${{ inputs.build_number }}
           INPUT_LEGACY: ${{ inputs.legacy_version }}
+          INPUT_CUSTOM_TAG: ${{ inputs.custom_tag }}
         run: |
           if [ "$GITHUB_EVENT_NAME" = "push" ] && [ "$GITHUB_REF_TYPE" = "tag" ]; then
             v="${GITHUB_REF_NAME#v}"
@@ -118,15 +119,16 @@ jobs:
                 v="${base}-nightly.g${short_engine}"
                 tag="nightly"
                 ;;
-              tag)
+              custom)
                 short_engine="$(git rev-parse --short=8 HEAD)"
                 v="${base}-dev.g${short_engine}"
                 tag="v${v}"
                 channel=developer
-                ref_head="${SOURCE_REF%%/*}"
-                ref_tail="${SOURCE_REF#*/}"
+                custom_ref="${INPUT_CUSTOM_TAG:-$SOURCE_REF}"
+                ref_head="${custom_ref%%/*}"
+                ref_tail="${custom_ref#*/}"
                 atlas_branch="$(printf '%s' "$ref_head" | tr -c 'A-Za-z0-9._-' '_')"
-                if [ "$ref_tail" != "$SOURCE_REF" ]; then
+                if [ "$ref_tail" != "$custom_ref" ]; then
                   atlas_branch="$atlas_branch/$(printf '%s' "$ref_tail" | tr -c 'A-Za-z0-9._-' '_')"
                 fi
                 ;;
@@ -275,7 +277,7 @@ jobs:
     secrets:
       SOURCE_TOKEN: ${{ secrets.SOURCE_TOKEN }}
     with:
-      source_repository: ${{ inputs.source_repo || 'neoOMSI/installer' }}
+      source_repository: neoOMSI/installer
       source_ref: ${{ inputs.source_ref || 'main' }}
 
   atlas:
