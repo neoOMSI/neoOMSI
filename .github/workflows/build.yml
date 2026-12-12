@@ -38,10 +38,6 @@ on:
         description: "Build-only comparison on the native Windows ARM64 runner"
         type: boolean
         default: false
-      github_release:
-        description: "Publish GitHub release (Deprecated)"
-        type: boolean
-        default: false
 
 concurrency:
   group: ${{ inputs.release_type == 'Installer' && 'installer' || inputs.build_only && 'build-only' || 'release' }}-${{ github.ref }}
@@ -508,41 +504,3 @@ jobs:
             exit 1
           fi
 
-  release:
-    if: inputs.release_type != 'Installer' && !inputs.build_only && inputs.github_release
-    needs: [version, windows, macos, linux]
-    runs-on: ubuntu-slim
-    permissions:
-      contents: write
-    env:
-      VERSION: ${{ needs.version.outputs.version }}
-      CHANNEL: ${{ needs.version.outputs.channel }}
-      PRERELEASE: ${{ contains(needs.version.outputs.version, '-') }}
-      TAG: ${{ needs.version.outputs.tag }}
-      GH_TOKEN: ${{ github.token }}
-      GH_REPO: ${{ github.repository }}
-      SOURCE_SHA: ${{ needs.version.outputs.source_sha }}
-    steps:
-      - name: Checkout source (GitLab)
-        shell: bash
-        env:
-          SOURCE_TOKEN: ${{ secrets.SOURCE_TOKEN }}
-          SOURCE_REF: ${{ needs.version.outputs.source_sha }}
-        run: |
-          auth=""
-          if [ -n "$SOURCE_TOKEN" ]; then auth="oauth2:${SOURCE_TOKEN}@"; fi
-          git clone "https://${auth}${SOURCE_HOST}/${SOURCE_REPO}.git" .
-          git remote set-url origin "https://${SOURCE_HOST}/${SOURCE_REPO}.git"
-          git checkout "$SOURCE_REF"
-      - uses: actions/download-artifact@v8
-        with:
-          path: out
-          pattern: "{windows,macos,linux}-*"
-          merge-multiple: true
-      - name: Publish release
-        shell: bash
-        run: bash scripts/ci/publish-release.sh
-      - name: Mark stable release as latest
-        if: ${{ needs.version.outputs.channel == 'stable' }}
-        shell: bash
-        run: gh release edit "$TAG" --latest --prerelease=false
