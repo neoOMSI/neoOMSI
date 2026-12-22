@@ -23,10 +23,22 @@ on:
         description: "Build number (required for rc, optional for nightly, defaults to the run number)"
         type: string
         required: false
-      legacy_version:
-        description: "Publish this build with legacy format"
+      windows:
+        description: "Windows"
         type: boolean
-        default: false
+        default: true
+      linux:
+        description: "Linux"
+        type: boolean
+        default: true
+      macos:
+        description: "macOS"
+        type: boolean
+        default: true
+      arm64:
+        description: "ARM64 builds"
+        type: boolean
+        default: true
       source_ref:
         description: "Reference of source (branch, tag, commit)"
         default: "main"
@@ -66,9 +78,14 @@ jobs:
       source_branch: ${{ steps.v.outputs.source_branch }}
       source_ref: ${{ steps.v.outputs.source_ref }}
       build_id: ${{ steps.v.outputs.build_id }}
-      atlas_version: ${{ steps.v.outputs.atlas_version }}
       atlas_branch: ${{ steps.v.outputs.atlas_branch }}
     steps:
+      - name: Require an operating system
+        if: github.event_name == 'workflow_dispatch' && !inputs.windows && !inputs.linux && !inputs.macos
+        shell: bash
+        run: |
+          echo "::error::Select at least one operating system."
+          exit 1
       - name: Checkout source (GitLab)
         shell: bash
         env:
@@ -84,7 +101,6 @@ jobs:
         env:
           INPUT_TYPE: ${{ inputs.release_type }}
           INPUT_BUILD_NUMBER: ${{ inputs.build_number }}
-          INPUT_LEGACY: ${{ inputs.legacy_version }}
           INPUT_CUSTOM_TAG: ${{ inputs.custom_tag }}
         run: |
           if [ "$GITHUB_EVENT_NAME" = "push" ] && [ "$GITHUB_REF_TYPE" = "tag" ]; then
@@ -149,13 +165,7 @@ jobs:
             [ "$atlas_branch" = "stable" ] && atlas_branch=release
           fi
           echo "atlas_branch=$atlas_branch" >> "$GITHUB_OUTPUT"
-          if [ "$INPUT_LEGACY" = "true" ]; then
-            atlas_version="$v"
-          else
-            atlas_version="$build_id"
-          fi
           echo "build_id=$build_id" >> "$GITHUB_OUTPUT"
-          echo "atlas_version=$atlas_version" >> "$GITHUB_OUTPUT"
           echo "version=$v" >> "$GITHUB_OUTPUT"
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
           echo "channel=$channel" >> "$GITHUB_OUTPUT"
@@ -176,15 +186,12 @@ jobs:
           echo "Source ${SOURCE_REPO}@\`$(git rev-parse --short=8 HEAD)\` · Actions run #${GITHUB_RUN_NUMBER}" >> "$GITHUB_STEP_SUMMARY"
 
   windows:
+    if: github.event_name == 'push' || inputs.windows
     needs: version
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - target: x86_64-pc-windows-msvc
-            arch: x64
-          - target: aarch64-pc-windows-msvc
-            arch: arm64
+        arch: ${{ fromJSON((github.event_name == 'push' || inputs.arm64) && '["x64", "arm64"]' || '["x64"]') }}
     permissions:
       contents: read
     uses: ./.github/workflows/build-target.yml
@@ -193,7 +200,7 @@ jobs:
       platform: windows
       runner: ${{ matrix.arch == 'arm64' && inputs.build_only && inputs.native_windows_arm64 && 'windows-11-arm' || 'windows-latest' }}
       parallel_runtime: ${{ matrix.arch == 'x64' && needs.version.outputs.prepared_upscalers == 'true' }}
-      target: ${{ matrix.target }}
+      target: ${{ matrix.arch == 'arm64' && 'aarch64-pc-windows-msvc' || 'x86_64-pc-windows-msvc' }}
       arch: ${{ matrix.arch }}
       version: ${{ needs.version.outputs.version }}
       channel: ${{ needs.version.outputs.channel }}
@@ -207,15 +214,12 @@ jobs:
       retention_days: 1
 
   macos:
+    if: github.event_name == 'push' || inputs.macos
     needs: version
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - target: aarch64-apple-darwin
-            arch: arm64
-          - target: x86_64-apple-darwin
-            arch: x64
+        arch: ${{ fromJSON((github.event_name == 'push' || inputs.arm64) && '["x64", "arm64"]' || '["x64"]') }}
     permissions:
       contents: read
     uses: ./.github/workflows/build-target.yml
@@ -223,7 +227,7 @@ jobs:
     with:
       platform: macos
       runner: macos-latest
-      target: ${{ matrix.target }}
+      target: ${{ matrix.arch == 'arm64' && 'aarch64-apple-darwin' || 'x86_64-apple-darwin' }}
       arch: ${{ matrix.arch }}
       version: ${{ needs.version.outputs.version }}
       channel: ${{ needs.version.outputs.channel }}
@@ -237,22 +241,19 @@ jobs:
       retention_days: 1
 
   linux:
+    if: github.event_name == 'push' || inputs.linux
     needs: version
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - runner: ubuntu-22.04
-            arch: x64
-          - runner: ubuntu-22.04-arm
-            arch: arm64
+        arch: ${{ fromJSON((github.event_name == 'push' || inputs.arm64) && '["x64", "arm64"]' || '["x64"]') }}
     permissions:
       contents: read
     uses: ./.github/workflows/build-target.yml
     secrets: inherit
     with:
       platform: linux
-      runner: ${{ matrix.runner }}
+      runner: ${{ matrix.arch == 'arm64' && 'ubuntu-22.04-arm' || 'ubuntu-22.04' }}
       parallel_runtime: ${{ needs.version.outputs.prepared_upscalers == 'true' }}
       arch: ${{ matrix.arch }}
       version: ${{ needs.version.outputs.version }}
@@ -278,16 +279,19 @@ jobs:
       source_ref: ${{ inputs.source_ref || 'main' }}
 
   atlas:
-    if: inputs.release_type != 'Installer' && !inputs.build_only
+    if: ${{ !failure() && !cancelled() && inputs.release_type != 'Installer' && !inputs.build_only }}
     needs: [version, windows, macos, linux]
     runs-on: ubuntu-slim
     permissions:
       contents: read
     env:
       VERSION: ${{ needs.version.outputs.version }}
-      ATLAS_VERSION: ${{ needs.version.outputs.atlas_version }}
+      ATLAS_VERSION: ${{ needs.version.outputs.build_id }}
       ATLAS_BRANCH: ${{ needs.version.outputs.atlas_branch }}
       CHANNEL: ${{ needs.version.outputs.channel }}
+      BUILD_WINDOWS: ${{ needs.windows.result == 'success' }}
+      BUILD_LINUX: ${{ needs.linux.result == 'success' }}
+      BUILD_ARM64: ${{ github.event_name == 'push' || inputs.arm64 }}
     steps:
       - name: Wait for Atlas
         shell: bash
@@ -334,7 +338,12 @@ jobs:
           branch="$ATLAS_BRANCH"
           case "$CHANNEL" in
             stable|rc|nightly)
-              for target in windows-x64 windows-arm64 linux-x64 linux-arm64; do
+              targets=()
+              [ "$BUILD_WINDOWS" = "true" ] && targets+=(windows-x64)
+              [ "$BUILD_WINDOWS" = "true" ] && [ "$BUILD_ARM64" = "true" ] && targets+=(windows-arm64)
+              [ "$BUILD_LINUX" = "true" ] && targets+=(linux-x64)
+              [ "$BUILD_LINUX" = "true" ] && [ "$BUILD_ARM64" = "true" ] && targets+=(linux-arm64)
+              for target in "${targets[@]}"; do
                 archive="out/neoOMSI-$VERSION-server-$target.zip"
                 if [ ! -s "$archive" ]; then
                   echo "::error::Missing or empty $CHANNEL dedicated server package: $archive"
