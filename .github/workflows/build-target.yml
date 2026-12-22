@@ -54,6 +54,10 @@ on:
         required: false
         default: false
         type: boolean
+      server:
+        description: Build and package the dedicated server.
+        type: boolean
+        default: true
       parallel_runtime:
         description: Prepare the native upscaling runtime on a separate runner.
         type: boolean
@@ -229,10 +233,15 @@ jobs:
         run: scripts/build-linux.sh
 
       - name: Build the server
-        if: inputs.platform == 'linux'
+        if: inputs.platform == 'linux' && inputs.server
         shell: bash
         env: *linux-rustflags
         run: scripts/build-server.sh
+
+      - name: Prepare packaging without the server
+        if: inputs.platform == 'linux' && !inputs.server
+        shell: bash
+        run: mkdir -p dist/server
 
       - name: Package
         if: inputs.platform == 'windows' && !inputs.parallel_runtime
@@ -286,6 +295,12 @@ jobs:
           overwrite: true
           compression-level: 0
           retention-days: 1
+
+      - &drop-server
+        name: Drop the server package
+        if: ${{ !inputs.server }}
+        shell: bash
+        run: rm -f out/neoOMSI-*-server-*.zip
 
       - name: Upload packaged build
         if: ${{ !inputs.direct_artifact && !inputs.parallel_runtime }}
@@ -397,6 +412,7 @@ jobs:
         if: inputs.platform == 'linux'
         shell: bash
         run: *package-linux
+      - *drop-server
       - name: Upload packaged build
         if: ${{ !inputs.direct_artifact }}
         uses: actions/upload-artifact@v7

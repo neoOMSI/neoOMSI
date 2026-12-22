@@ -39,6 +39,10 @@ on:
         description: "ARM64 builds"
         type: boolean
         default: true
+      server:
+        description: "Dedicated server builds"
+        type: boolean
+        default: true
       source_ref:
         description: "Reference of source (branch, tag, commit)"
         default: "main"
@@ -198,6 +202,7 @@ jobs:
     secrets: inherit
     with:
       platform: windows
+      server: ${{ github.event_name == 'push' || inputs.server }}
       runner: ${{ matrix.arch == 'arm64' && inputs.build_only && inputs.native_windows_arm64 && 'windows-11-arm' || 'windows-latest' }}
       parallel_runtime: ${{ matrix.arch == 'x64' && needs.version.outputs.prepared_upscalers == 'true' }}
       target: ${{ matrix.arch == 'arm64' && 'aarch64-pc-windows-msvc' || 'x86_64-pc-windows-msvc' }}
@@ -253,6 +258,7 @@ jobs:
     secrets: inherit
     with:
       platform: linux
+      server: ${{ github.event_name == 'push' || inputs.server }}
       runner: ${{ matrix.arch == 'arm64' && 'ubuntu-22.04-arm' || 'ubuntu-22.04' }}
       parallel_runtime: ${{ needs.version.outputs.prepared_upscalers == 'true' }}
       arch: ${{ matrix.arch }}
@@ -292,6 +298,7 @@ jobs:
       BUILD_WINDOWS: ${{ needs.windows.result == 'success' }}
       BUILD_LINUX: ${{ needs.linux.result == 'success' }}
       BUILD_ARM64: ${{ github.event_name == 'push' || inputs.arm64 }}
+      BUILD_SERVER: ${{ github.event_name == 'push' || inputs.server }}
     steps:
       - name: Wait for Atlas
         shell: bash
@@ -336,8 +343,8 @@ jobs:
             exit 1
           fi
           branch="$ATLAS_BRANCH"
-          case "$CHANNEL" in
-            stable|rc|nightly)
+          case "$BUILD_SERVER:$CHANNEL" in
+            true:stable|true:rc|true:nightly)
               targets=()
               [ "$BUILD_WINDOWS" = "true" ] && targets+=(windows-x64)
               [ "$BUILD_WINDOWS" = "true" ] && [ "$BUILD_ARM64" = "true" ] && targets+=(windows-arm64)
